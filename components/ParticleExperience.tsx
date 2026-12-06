@@ -23,6 +23,7 @@ const VERTEX_SHADER = `
   uniform float uPixelRatio;
   uniform float uViewportHeight;
   uniform float uPortraitMix;
+  uniform float uCameraDistance;
 
   varying vec3 vColor;
   varying float vAlpha;
@@ -36,7 +37,7 @@ const VERTEX_SHADER = `
 
     float twinkle = mix(0.82 + 0.18 * sin(uTime * 2.8 + aSeed * 31.415), 0.94 + 0.06 * sin(uTime * 1.9 + aSeed * 19.0), uPortraitMix);
     float scaleBoost = mix(1.38, 2.05, uPortraitMix);
-    float pointSize = aSize * scaleBoost * twinkle * uPixelRatio * (uViewportHeight / 860.0) * (145.0 / max(24.0, -mvPosition.z));
+    float pointSize = aSize * scaleBoost * twinkle * uPixelRatio * (uViewportHeight / 860.0) * (uCameraDistance / max(24.0, -mvPosition.z));
     gl_PointSize = clamp(pointSize, 1.5, 24.0);
   }
 `;
@@ -63,6 +64,22 @@ const FRAGMENT_SHADER = `
 
 function randomRange(min: number, max: number): number {
   return min + Math.random() * (max - min);
+}
+
+const HALF_FOV_TAN = Math.tan((42 * Math.PI) / 360);
+
+function computeCameraDistance(shape: ShapeMode, width: number, height: number): number {
+  const aspect = Math.max(0.35, width / Math.max(1, height));
+  const bounds: Record<ShapeMode, { w: number; h: number }> = {
+    sphere: { w: 100, h: 108 },
+    heart: { w: 82, h: 102 },
+    name: { w: 92, h: 86 },
+    portrait: { w: 60, h: width < height ? 124 : 100 },
+  };
+  const { w, h } = bounds[shape];
+  const zForWidth = w / 2 / (HALF_FOV_TAN * aspect);
+  const zForHeight = h / 2 / HALF_FOV_TAN;
+  return Math.max(145, zForWidth, zForHeight);
 }
 
 interface ExperienceBridge {
@@ -105,15 +122,14 @@ export default function ParticleExperience() {
       onExplode: (intensity, withCrackle) => sound.playExplosion(intensity, withCrackle),
     });
 
+    const initialW = Math.max(1, mount.clientWidth);
+    const initialH = Math.max(1, mount.clientHeight);
+    const initialCamZ = computeCameraDistance("sphere", initialW, initialH);
+
     // Three.js scene setup
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(
-      42,
-      Math.max(1, mount.clientWidth) / Math.max(1, mount.clientHeight),
-      0.1,
-      1000
-    );
-    camera.position.set(0, 0, window.innerWidth < 700 ? 175 : 145);
+    const camera = new THREE.PerspectiveCamera(42, initialW / initialH, 0.1, 1000);
+    camera.position.set(0, 0, initialCamZ);
 
     const renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -141,7 +157,7 @@ export default function ParticleExperience() {
     // Build initial shape & cache all shape buffers
     const sphereData = buildSphereData(count);
     const heartData = buildHeartData(count);
-    const nameData = buildTextData("ADITI", count);
+    const nameData = buildTextData("VISHVA", count);
     let portraitData: ParticleGeometryData | null = null;
 
     const seeds = new Float32Array(count);
@@ -177,8 +193,9 @@ export default function ParticleExperience() {
       uniforms: {
         uTime: { value: 0 },
         uPixelRatio: { value: pixelRatio },
-        uViewportHeight: { value: mount.clientHeight },
+        uViewportHeight: { value: initialH },
         uPortraitMix: { value: 0 },
+        uCameraDistance: { value: initialCamZ },
       },
     });
 
@@ -224,8 +241,9 @@ export default function ParticleExperience() {
       uniforms: {
         uTime: { value: 0 },
         uPixelRatio: { value: pixelRatio },
-        uViewportHeight: { value: mount.clientHeight },
+        uViewportHeight: { value: initialH },
         uPortraitMix: { value: 0 },
+        uCameraDistance: { value: initialCamZ },
       },
     });
     const stars = new THREE.Points(starGeo, starMat);
@@ -243,7 +261,11 @@ export default function ParticleExperience() {
     const morphProgress = { value: 1 };
     let pendingPortrait = false;
 
-    const applyShapeData = (data: ParticleGeometryData, isPortrait: boolean) => {
+    const applyShapeData = (
+      targetShape: ShapeMode,
+      data: ParticleGeometryData,
+      isPortrait: boolean
+    ) => {
       fromPos = (posAttr.array as Float32Array).slice();
       fromCol = (colAttr.array as Float32Array).slice();
       fromSize = (sizeAttr.array as Float32Array).slice();
@@ -256,6 +278,30 @@ export default function ParticleExperience() {
 
       material.blending = isPortrait ? THREE.NormalBlending : THREE.AdditiveBlending;
       material.needsUpdate = true;
+
+      const targetZ = computeCameraDistance(
+        targetShape,
+        Math.max(1, mount.clientWidth),
+        Math.max(1, mount.clientHeight)
+      );
+      gsap.killTweensOf(camera.position);
+      gsap.to(camera.position, {
+        z: targetZ,
+        duration: 1.85,
+        ease: "power2.inOut",
+      });
+      gsap.killTweensOf(material.uniforms.uCameraDistance);
+      gsap.to(material.uniforms.uCameraDistance, {
+        value: targetZ,
+        duration: 1.85,
+        ease: "power2.inOut",
+      });
+      gsap.killTweensOf(starMat.uniforms.uCameraDistance);
+      gsap.to(starMat.uniforms.uCameraDistance, {
+        value: targetZ,
+        duration: 1.85,
+        ease: "power2.inOut",
+      });
 
       gsap.killTweensOf(morphProgress);
       morphProgress.value = 0;
@@ -285,12 +331,12 @@ export default function ParticleExperience() {
 
     // Load portrait photo and precompute particle mosaic
     const portraitImage = new Image();
-    portraitImage.src = "/aditi.jpg";
+    portraitImage.src = "/vishva.png";
     portraitImage.onload = () => {
       portraitData = buildPortraitData(portraitImage, count);
       if (pendingPortrait && shapeRef.current === "portrait") {
         pendingPortrait = false;
-        applyShapeData(portraitData, true);
+        applyShapeData("portrait", portraitData, true);
       }
     };
 
@@ -302,7 +348,7 @@ export default function ParticleExperience() {
           return;
         }
         pendingPortrait = false;
-        applyShapeData(data, nextShape === "portrait");
+        applyShapeData(nextShape, data, nextShape === "portrait");
       },
       launchFinale: () => {
         fireworks.triggerGrandFinale(6.5);
@@ -437,7 +483,7 @@ export default function ParticleExperience() {
         cloud.rotation.x = -pointerSmooth.y * 0.07;
         cloud.scale.setScalar(1);
       } else {
-        // Keep Aditi's portrait crisp and front-facing with subtle 2.5D parallax
+        // Keep Vishva's portrait crisp and front-facing with subtle 2.5D parallax
         const targetRotY = Math.sin(elapsed * 0.5) * 0.03 + pointerSmooth.x * 0.09;
         const targetRotX = -pointerSmooth.y * 0.055;
         cloud.rotation.y += (targetRotY - cloud.rotation.y) * 0.08;
@@ -461,12 +507,15 @@ export default function ParticleExperience() {
     const onResize = () => {
       const width = Math.max(1, mount.clientWidth);
       const height = Math.max(1, mount.clientHeight);
+      const nextZ = computeCameraDistance(shapeRef.current, width, height);
       camera.aspect = width / height;
-      camera.position.z = window.innerWidth < 700 ? 175 : 145;
+      camera.position.z = nextZ;
       camera.updateProjectionMatrix();
       renderer.setSize(width, height);
       material.uniforms.uViewportHeight.value = height;
+      material.uniforms.uCameraDistance.value = nextZ;
       starMat.uniforms.uViewportHeight.value = height;
+      starMat.uniforms.uCameraDistance.value = nextZ;
       resizeFireworks();
     };
     window.addEventListener("resize", onResize);
@@ -569,7 +618,7 @@ export default function ParticleExperience() {
         <div className={`intro ${started ? "introRevealed" : ""}`}>
           <p className="kicker">A LITTLE UNIVERSE OF HER OWN</p>
           <h1>
-            For <em>Aditi.</em>
+            For <em>Vishva.</em>
           </h1>
           {!started && (
             <p className="sub">Some people make the universe feel a little more beautiful.</p>
@@ -582,7 +631,9 @@ export default function ParticleExperience() {
           aria-label="Interactive glowing particle artwork"
         />
         <canvas ref={fireworksCanvasRef} className="fireworksLayer" aria-hidden="true" />
+      </section>
 
+      <div className="bottomDock">
         {!started && (
           <div className="ctaGroup">
             <button className="startButton" onClick={revealUniverse}>
@@ -594,8 +645,8 @@ export default function ParticleExperience() {
           </div>
         )}
 
-        {started && messageVisible && (
-          <div className="finalMessage">
+        {started && (
+          <div className={`finalMessage ${messageVisible ? "finalMessageVisible" : ""}`}>
             <p>
               <span>✦</span> In a universe full of stars, <strong>you are my favourite.</strong>
             </p>
@@ -614,7 +665,7 @@ export default function ParticleExperience() {
               onClick={() => selectShape("portrait")}
               className={shape === "portrait" ? "active" : ""}
             >
-              ADITI
+              VISHVA
             </button>
             <button
               onClick={() => selectShape("heart")}
@@ -642,21 +693,25 @@ export default function ParticleExperience() {
             </button>
           </div>
         )}
-      </section>
 
-      <footer>
-        <span>CLICK ANYWHERE FOR CRACKERS · MOVE CURSOR THROUGH THE STARS</span>
-        <button onClick={toggleSound} aria-label="Toggle sound">
-          {soundOn ? "SOUND ON" : "SOUND OFF"}
-        </button>
-      </footer>
+        <footer>
+          <span className="footerDesktop">
+            CLICK ANYWHERE FOR CRACKERS · MOVE CURSOR THROUGH THE STARS
+          </span>
+          <span className="footerMobile">TAP ANYWHERE FOR CRACKERS</span>
+          <button onClick={toggleSound} aria-label="Toggle sound">
+            {soundOn ? "SOUND ON" : "SOUND OFF"}
+          </button>
+        </footer>
+      </div>
 
       <style jsx>{`
         .experience {
           position: relative;
           width: 100%;
-          height: 100svh;
-          min-height: 620px;
+          height: 100vh;
+          height: 100dvh;
+          min-height: 520px;
           overflow: hidden;
           background: radial-gradient(
             ellipse at 50% 52%,
@@ -705,13 +760,13 @@ export default function ParticleExperience() {
           justify-content: space-between;
           align-items: center;
           color: #b4a3c4;
-          font-size: 10px;
-          letter-spacing: 0.25em;
+          font-size: 12px;
+          letter-spacing: 0.22em;
           z-index: 6;
           pointer-events: none;
         }
         .infinity {
-          font-size: 24px;
+          font-size: 26px;
           color: #eeabef;
         }
         .hero {
@@ -725,41 +780,50 @@ export default function ParticleExperience() {
         }
         .intro {
           position: absolute;
-          top: 11%;
+          top: 10%;
           text-align: center;
           z-index: 4;
           pointer-events: none;
-          transition: all 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+          transition: top 0.9s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.9s ease;
         }
         .introRevealed {
-          top: 20px;
-          transform: scale(0.56);
-          opacity: 0.85;
+          top: 18px;
+          opacity: 0.95;
         }
         .kicker {
-          font-size: 10px;
-          letter-spacing: 0.32em;
-          color: #da92dd;
+          font-size: 13px;
+          letter-spacing: 0.28em;
+          color: #e3a2e6;
           margin: 0 0 8px;
+          transition: font-size 0.9s cubic-bezier(0.22, 1, 0.36, 1), margin-bottom 0.9s ease;
+        }
+        .introRevealed .kicker {
+          font-size: 12px;
+          letter-spacing: 0.24em;
+          margin-bottom: 4px;
         }
         h1 {
           font-family: "Playfair Display", serif;
-          font-size: clamp(44px, 6.8vw, 76px);
+          font-size: clamp(46px, 7vw, 78px);
           font-weight: 500;
           line-height: 1;
           margin: 0;
           letter-spacing: -0.04em;
           text-shadow: 0 6px 32px rgba(0, 0, 0, 0.75);
+          transition: font-size 0.9s cubic-bezier(0.22, 1, 0.36, 1);
+        }
+        .introRevealed h1 {
+          font-size: clamp(32px, 4vw, 44px);
         }
         h1 em {
           font-weight: 500;
           color: #f4baf0;
         }
         .sub {
-          font-size: 13px;
-          color: #bfb1c6;
+          font-size: 15px;
+          color: #cbbcd2;
           letter-spacing: 0.03em;
-          margin-top: 10px;
+          margin-top: 12px;
           text-shadow: 0 2px 16px rgba(0, 0, 0, 0.9);
         }
         .particleStage {
@@ -781,14 +845,25 @@ export default function ParticleExperience() {
           z-index: 2;
           pointer-events: none;
         }
-        .ctaGroup {
+        .bottomDock {
           position: absolute;
-          z-index: 5;
-          bottom: 10%;
+          bottom: max(14px, env(safe-area-inset-bottom));
+          left: 0;
+          right: 0;
+          z-index: 6;
+          display: flex;
+          flex-direction: column;
+          align-items: center;
+          gap: 10px;
+          padding-inline: 16px;
+          pointer-events: none;
+        }
+        .ctaGroup {
           display: flex;
           gap: 12px;
           flex-wrap: wrap;
           justify-content: center;
+          pointer-events: auto;
         }
         .startButton,
         .reelButton {
@@ -824,9 +899,6 @@ export default function ParticleExperience() {
           color: #f6b3ee;
         }
         .finalMessage {
-          position: absolute;
-          bottom: 106px;
-          z-index: 5;
           text-align: center;
           pointer-events: none;
           padding: 8px 20px;
@@ -834,7 +906,14 @@ export default function ParticleExperience() {
           background: rgba(12, 6, 20, 0.72);
           border: 1px solid rgba(255, 205, 245, 0.22);
           backdrop-filter: blur(12px);
-          animation: fadeRise 1.1s ease forwards;
+          max-width: min(92vw, 560px);
+          opacity: 0;
+          transform: translateY(10px);
+          transition: opacity 0.9s ease, transform 0.9s ease;
+        }
+        .finalMessageVisible {
+          opacity: 1;
+          transform: translateY(0);
         }
         .finalMessage p {
           font-family: "Playfair Display", serif;
@@ -854,24 +933,21 @@ export default function ParticleExperience() {
           color: #ffffff;
         }
         .controls {
-          position: absolute;
-          bottom: 56px;
-          z-index: 6;
           display: flex;
           gap: 8px;
           flex-wrap: wrap;
           justify-content: center;
-          padding-inline: 16px;
+          pointer-events: auto;
         }
         .controls button,
         footer button {
           background: rgba(18, 10, 28, 0.72);
           border: 1px solid rgba(255, 255, 255, 0.18);
           color: #c2b2ca;
-          padding: 9px 14px;
+          padding: 10px 15px;
           border-radius: 99px;
-          font-size: 9px;
-          letter-spacing: 0.15em;
+          font-size: 10.5px;
+          letter-spacing: 0.14em;
           cursor: pointer;
           backdrop-filter: blur(10px);
           transition: 0.2s ease;
@@ -894,66 +970,85 @@ export default function ParticleExperience() {
           box-shadow: 0 0 22px rgba(255, 190, 92, 0.45);
         }
         footer {
-          position: absolute;
-          bottom: 18px;
-          left: 4vw;
-          right: 4vw;
+          width: 100%;
+          padding-inline: 2vw;
           display: flex;
           justify-content: space-between;
           align-items: center;
-          color: #847692;
-          font-size: 9px;
-          letter-spacing: 0.18em;
-          z-index: 6;
+          gap: 12px;
+          color: #988aa6;
+          font-size: 11px;
+          letter-spacing: 0.16em;
           pointer-events: none;
+        }
+        .footerMobile {
+          display: none;
         }
         footer button {
           pointer-events: auto;
           padding: 7px 12px;
-        }
-        @keyframes fadeRise {
-          from {
-            opacity: 0;
-            transform: translateY(10px);
-          }
-          to {
-            opacity: 1;
-            transform: translateY(0);
-          }
+          white-space: nowrap;
+          flex-shrink: 0;
         }
         @media (max-width: 640px) {
           .topline {
-            top: 16px;
-            font-size: 8px;
+            top: 14px;
+            font-size: 9.5px;
           }
           .intro {
-            top: 9%;
+            top: 8%;
+            padding-inline: 16px;
           }
           .introRevealed {
-            top: 14px;
-            transform: scale(0.5);
+            top: 38px;
+          }
+          .kicker {
+            font-size: 11px;
+          }
+          .introRevealed .kicker {
+            font-size: 10px;
+          }
+          .introRevealed h1 {
+            font-size: 30px;
           }
           .sub {
-            max-width: 280px;
+            max-width: 300px;
             margin-inline: auto;
             line-height: 1.5;
+            font-size: 13.5px;
+          }
+          .bottomDock {
+            gap: 8px;
+            padding-inline: 12px;
+          }
+          .startButton,
+          .reelButton {
+            padding: 11px 18px;
+            font-size: 11.5px;
           }
           .finalMessage {
-            bottom: 122px;
-            width: 90%;
+            padding: 7px 14px;
+          }
+          .finalMessage p {
+            font-size: 13px;
           }
           .controls {
-            bottom: 52px;
-            gap: 5px;
+            gap: 6px;
           }
           .controls button {
-            padding: 7px 10px;
-            font-size: 8px;
+            padding: 8px 11px;
+            font-size: 9px;
           }
           footer {
-            bottom: 14px;
-            font-size: 7px;
-            letter-spacing: 0.1em;
+            padding-inline: 4px;
+            font-size: 9px;
+            letter-spacing: 0.11em;
+          }
+          .footerDesktop {
+            display: none;
+          }
+          .footerMobile {
+            display: inline;
           }
         }
       `}</style>

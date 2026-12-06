@@ -38,3 +38,6 @@ next-env.d.ts
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Duplicate local source image (served from public/vishva.png)
+/Shy Smile in Traditional Attire.png

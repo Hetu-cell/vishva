@@ -138,7 +138,14 @@ export function buildTextData(label: string, count: number): ParticleGeometryDat
   ctx.fillStyle = "#ffffff";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.font = 'italic 600 205px "Playfair Display", Georgia, serif';
+  let fontSize = 205;
+  ctx.font = `italic 600 ${fontSize}px "Playfair Display", Georgia, serif`;
+  const maxWidth = canvas.width * 0.84;
+  const measured = ctx.measureText(label).width;
+  if (measured > maxWidth) {
+    fontSize = Math.floor(fontSize * (maxWidth / measured));
+    ctx.font = `italic 600 ${fontSize}px "Playfair Display", Georgia, serif`;
+  }
   ctx.fillText(label, canvas.width / 2, canvas.height / 2);
 
   const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
@@ -356,22 +363,72 @@ export function buildPortraitData(
   image: HTMLImageElement,
   count: number
 ): ParticleGeometryData {
-  const width = 216;
-  const height = 288;
+  const isTallPortrait = image.height > image.width * 1.45;
+  const width = isTallPortrait ? 200 : 216;
+  const height = isTallPortrait ? 310 : 288;
   const canvas = document.createElement("canvas");
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return buildSphereData(count);
 
-  const scale = Math.max(width / image.width, height / image.height);
-  const drawW = image.width * scale;
-  const drawH = image.height * scale;
-  ctx.drawImage(image, (width - drawW) / 2, (height - drawH) / 2, drawW, drawH);
+  if (isTallPortrait) {
+    // Frame tall 9:19 full-body photos cleanly on head, face, outfit, & waist details
+    const sw = image.width * 0.76;
+    const sh = Math.min(image.height, sw * (height / width));
+    const sx = (image.width - sw) * 0.52;
+    const sy = Math.max(0, Math.min(image.height - sh, image.height * 0.21));
+    ctx.drawImage(image, sx, sy, sw, sh, 0, 0, width, height);
+  } else {
+    const scale = Math.max(width / image.width, height / image.height);
+    const drawW = image.width * scale;
+    const drawH = image.height * scale;
+    ctx.drawImage(image, (width - drawW) / 2, (height - drawH) / 2, drawW, drawH);
+  }
 
   const pixels = ctx.getImageData(0, 0, width, height).data;
   const edges = computeSobelEdges(pixels, width, height);
   const mask = computeForegroundMask(pixels, width, height, edges);
+
+  // Apply gentle cosmic elliptical vignette & suppress dark outer textured walls on tall portraits
+  if (isTallPortrait) {
+    const cx = width * 0.5;
+    const cy = height * 0.52;
+    const rx = width * 0.44;
+    const ry = height * 0.5;
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const pos = y * width + x;
+        if (mask[pos] <= 0) continue;
+
+        const nx = (x - cx) / rx;
+        const ny = (y - cy) / ry;
+        const ellip = Math.sqrt(nx * nx + ny * ny);
+        if (ellip > 1.04) {
+          mask[pos] = 0;
+          continue;
+        }
+        if (ellip > 0.74) {
+          const t = (ellip - 0.74) / 0.3;
+          mask[pos] *= Math.max(0, 1 - t * t * (3 - 2 * t));
+        }
+
+        // Fade outer textured rust/jali walls in upper corners while preserving hair, skin & bright attire
+        const idx = pos * 4;
+        const r = pixels[idx];
+        const g = pixels[idx + 1];
+        const b = pixels[idx + 2];
+        const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+        const inUpperOuter =
+          y < height * 0.48 && (x < width * 0.26 || x > width * 0.72 || y < height * 0.08);
+        const isWarmRustWall = r > g * 1.35 && b < 68 && lum < 115 && r - b < 95;
+        if (inUpperOuter && isWarmRustWall) {
+          mask[pos] *= 0.18;
+        }
+      }
+    }
+  }
 
   const fgPixels: number[] = [];
   const featurePixels: number[] = [];
@@ -384,15 +441,13 @@ export function buildPortraitData(
       if (m <= 0.1) continue;
 
       fgPixels.push(pos);
-      const inFaceBox =
-        x > width * 0.22 &&
-        x < width * 0.74 &&
-        y > height * 0.18 &&
-        y < height * 0.62;
-      if (edges[pos] > 20 || (inFaceBox && edges[pos] > 10)) {
+      const inFaceBox = isTallPortrait
+        ? x > width * 0.3 && x < width * 0.7 && y > height * 0.11 && y < height * 0.42
+        : x > width * 0.22 && x < width * 0.74 && y > height * 0.18 && y < height * 0.62;
+      if (edges[pos] > 20 || (inFaceBox && edges[pos] > 8)) {
         featurePixels.push(pos);
       }
-      if (m < 0.95) {
+      if (m < 0.92) {
         boundaryPixels.push(pos);
       }
     }
@@ -406,11 +461,11 @@ export function buildPortraitData(
   const alphas = new Float32Array(count);
 
   const haloCount = Math.floor(count * 0.06);
-  const accentCount = featurePixels.length > 0 ? Math.floor(count * 0.16) : 0;
+  const accentCount = featurePixels.length > 0 ? Math.floor(count * 0.18) : 0;
   const gridCount = count - haloCount - accentCount;
 
-  const worldScale = 0.265;
-  const yOffset = 5.5;
+  const worldScale = isTallPortrait ? 0.25 : 0.265;
+  const yOffset = isTallPortrait ? 4.5 : 5.5;
 
   const writePixelParticle = (
     particleIndex: number,
@@ -477,7 +532,7 @@ export function buildPortraitData(
     );
   }
 
-  // Layer 2: Crisp facial features, eyes, smile, jhumka, and kurta embroidery
+  // Layer 2: Crisp facial features, eyes, smile, jhumka, and outfit embroidery
   for (let i = 0; i < accentCount; i++) {
     const pos = featurePixels[(i * 7 + Math.floor(Math.random() * 3)) % featurePixels.length];
     writePixelParticle(
@@ -490,7 +545,7 @@ export function buildPortraitData(
     );
   }
 
-  // Layer 3: Soft glowing cosmic rim stardust framing Aditi's silhouette
+  // Layer 3: Soft glowing cosmic rim stardust framing Vishva's silhouette
   const haloSource = boundaryPixels.length > 0 ? boundaryPixels : fgPixels;
   const haloPink = new THREE.Color("#f5a6f0");
   const haloGold = new THREE.Color("#ffdca8");
